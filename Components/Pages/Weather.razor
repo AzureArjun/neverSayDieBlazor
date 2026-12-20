@@ -1,0 +1,140 @@
+﻿@page "/weather"
+@attribute [StreamRendering]
+@inject IHttpClientFactory HttpClientFactory
+@using System.Globalization
+@using System.Text.Json.Serialization
+
+<PageTitle>Weather</PageTitle>
+
+<h1>Weather</h1>
+
+<p>6-day forecast for Franklin, TN.</p>
+
+@if (Forecasts is null)
+{
+    <p><em>Loading...</em></p>
+}
+else if (LoadError is not null)
+{
+    <p role="alert">@LoadError</p>
+}
+else
+{
+    <div class="table-responsive" tabindex="0" role="region" aria-label="Weather forecasts">
+        <table class="table">
+            <thead>
+                <tr>
+                    <th>Location</th>
+                    <th>Date</th>
+                    <th aria-label="Temperature in Celsius">Temp. (C)</th>
+                    <th aria-label="Temperature in Fahrenheit">Temp. (F)</th>
+                    <th>Summary</th>
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var forecast in Forecasts)
+                {
+                    <tr>
+                        <td>@forecast.Location</td>
+                        <td>@forecast.Date.ToShortDateString()</td>
+                        <td>@forecast.TemperatureC</td>
+                        <td>@forecast.TemperatureF</td>
+                        <td>@forecast.Summary</td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    </div>
+}
+
+@code {
+    public WeatherForecast[]? Forecasts { get; set; }
+    private string? LoadError { get; set; }
+
+    protected override async Task OnInitializedAsync()
+    {
+        try
+        {
+            var client = HttpClientFactory.CreateClient();
+            using var response = await client.GetAsync(
+                "https://api.open-meteo.com/v1/forecast?latitude=35.925064&longitude=-86.868889&daily=temperature_2m_max,temperature_2m_min,weather_code&temperature_unit=celsius&timezone=America%2FChicago&forecast_days=6");
+            response.EnsureSuccessStatusCode();
+
+            var forecast = await response.Content.ReadFromJsonAsync<OpenMeteoForecast>();
+            if (forecast?.Daily?.Time is null)
+            {
+                LoadError = "Weather data is currently unavailable.";
+                return;
+            }
+
+            Forecasts = forecast.Daily.Time.Select((date, index) => new WeatherForecast
+            {
+                Location = "Franklin, TN",
+                Date = DateOnly.Parse(date, CultureInfo.InvariantCulture),
+                TemperatureC = (int)Math.Round(GetAverage(
+                    forecast.Daily.Temperature2mMax?.ElementAtOrDefault(index),
+                    forecast.Daily.Temperature2mMin?.ElementAtOrDefault(index))),
+                Summary = GetSummary(forecast.Daily.WeatherCode?.ElementAtOrDefault(index))
+            }).ToArray();
+        }
+        catch (HttpRequestException)
+        {
+            LoadError = "Unable to load the weather forecast. Please try again later.";
+        }
+        catch (TaskCanceledException)
+        {
+            LoadError = "The weather service did not respond in time.";
+        }
+    }
+
+    private static double GetAverage(double? high, double? low)
+    {
+        if (high is null)
+            return low ?? 0;
+        if (low is null)
+            return high.Value;
+        return (high.Value + low.Value) / 2;
+    }
+
+    private static string GetSummary(int? code) => code switch
+    {
+        0 => "Clear",
+        1 or 2 or 3 => "Partly cloudy",
+        45 or 48 => "Fog",
+        51 or 53 or 55 or 56 or 57 => "Drizzle",
+        61 or 63 or 65 or 66 or 67 => "Rain",
+        71 or 73 or 75 or 77 => "Snow",
+        80 or 81 or 82 => "Rain showers",
+        85 or 86 => "Snow showers",
+        95 or 96 or 99 => "Thunderstorm",
+        _ => "Unknown"
+    };
+
+    public class WeatherForecast
+    {
+        public string? Location { get; set; }
+        public DateOnly Date { get; set; }
+        public int TemperatureC { get; set; }
+        public string? Summary { get; set; }
+        public int TemperatureF => 32 + (int)(TemperatureC / 0.5556);
+    }
+
+    private sealed class OpenMeteoForecast
+    {
+        public OpenMeteoDaily? Daily { get; set; }
+    }
+
+    private sealed class OpenMeteoDaily
+    {
+        public string[]? Time { get; set; }
+
+        [JsonPropertyName("temperature_2m_max")]
+        public double[]? Temperature2mMax { get; set; }
+
+        [JsonPropertyName("temperature_2m_min")]
+        public double[]? Temperature2mMin { get; set; }
+
+        [JsonPropertyName("weather_code")]
+        public int[]? WeatherCode { get; set; }
+    }
+}
